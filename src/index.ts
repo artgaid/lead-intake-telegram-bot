@@ -6,6 +6,7 @@ import {
   createSurveySession,
   Direction,
   getCurrentQuestion,
+  moveSurveyBack,
   saveAnswer,
   SurveySession,
 } from "./surveys.js";
@@ -50,22 +51,21 @@ async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
   });
 }
 
-function createCancelKeyboard(sessionId: string): InlineKeyboard {
-  // Привязываем отмену к конкретной анкете, а не только к пользователю.
-  return new InlineKeyboard().text("Отменить", `cancel:${sessionId}`);
+function createNavigationKeyboard(session: SurveySession): InlineKeyboard {
+  // Идентификатор сессии и номер шага не дают старой кнопке менять новую анкету.
+  return new InlineKeyboard()
+    .text("Назад", `back:${session.id}:${session.questionIndex}`)
+    .text("Отменить", `cancel:${session.id}`);
 }
 
 async function showCurrentQuestion(ctx: Context, session: SurveySession): Promise<void> {
   const question = getCurrentQuestion(session);
 
-  // Если вопросов больше нет, пользователь может завершить анкету или отменить её.
+  // После последнего ответа показываем завершение анкеты и оставляем навигацию.
   if (!question) {
-    const keyboard = new InlineKeyboard()
-      .text("Отправить заявку", `submit:${session.id}`)
-      .row()
-      .text("Отменить", `cancel:${session.id}`);
+    const keyboard = createNavigationKeyboard(session);
 
-    await ctx.reply("Анкета заполнена. Нажмите «Отправить заявку».", {
+    await ctx.reply("Спасибо! Вы ответили на все вопросы. Передача менеджерам пока не подключена.", {
       reply_markup: keyboard,
     });
     return;
@@ -77,7 +77,8 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     for (const [optionIndex, option] of question.options.entries()) {
       keyboard.text(option.label, `answer:${session.id}:${session.questionIndex}:${optionIndex}`).row();
     }
-    keyboard.text("Отменить", `cancel:${session.id}`);
+    keyboard.text("Назад", `back:${session.id}:${session.questionIndex}`)
+      .text("Отменить", `cancel:${session.id}`);
     await ctx.reply(question.prompt, { reply_markup: keyboard });
     return;
   }
@@ -87,6 +88,7 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     const keyboard = new Keyboard()
       .requestContact("Поделиться телефоном")
       .row()
+      .text("Назад")
       .text("Отменить")
       .resized();
 
@@ -96,8 +98,8 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     return;
   }
 
-  // Для текстовых вопросов достаточно показать текст и кнопку отмены.
-  await ctx.reply(question.prompt, { reply_markup: createCancelKeyboard(session.id) });
+  // Для текстового вопроса показываем ввод с кнопками возврата и отмены.
+  await ctx.reply(question.prompt, { reply_markup: createNavigationKeyboard(session) });
 }
 
 async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
@@ -105,6 +107,23 @@ async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
   sessions.delete(userId);
   await ctx.reply("Заполнение отменено.", { reply_markup: { remove_keyboard: true } });
   await showDirectionMenu(ctx, userId);
+}
+
+async function returnToPreviousStep(
+  ctx: Context,
+  userId: number,
+  session: SurveySession,
+): Promise<void> {
+  if (!moveSurveyBack(session)) {
+    // У первого вопроса предыдущий экран — меню выбора направления.
+    sessions.delete(userId);
+    await ctx.reply("Вернулись к выбору направления.", { reply_markup: { remove_keyboard: true } });
+    await showDirectionMenu(ctx, userId);
+    return;
+  }
+
+  await ctx.reply("Вернулись к предыдущему вопросу.", { reply_markup: { remove_keyboard: true } });
+  await showCurrentQuestion(ctx, session);
 }
 
 async function rejectStaleCallback(ctx: Context, userId: number): Promise<void> {
@@ -207,6 +226,25 @@ bot.callbackQuery(/^answer:/, async (ctx) => {
 });
 
 // Игнорируем кнопку отмены, если она относится к уже завершённой или другой анкете.
+bot.callbackQuery(/^back:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, sessionId, stepText] = ctx.callbackQuery.data.split(":");
+  const session = sessions.get(ctx.from.id);
+
+  if (
+    !session ||
+    session.id !== sessionId ||
+    session.questionIndex !== Number(stepText)
+  ) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  await ctx.answerCallbackQuery({ text: "Возвращаемся на шаг назад." });
+  await returnToPreviousStep(ctx, ctx.from.id, session);
+});
+
 bot.callbackQuery(/^cancel:/, async (ctx) => {
   if (await rejectNonPrivateCallback(ctx)) return;
 
@@ -222,27 +260,6 @@ bot.callbackQuery(/^cancel:/, async (ctx) => {
   await cancelSurvey(ctx, ctx.from.id);
 });
 
-// Пока отправка менеджерам не подключена, финальная кнопка честно показывает заглушку.
-bot.callbackQuery(/^submit:/, async (ctx) => {
-  if (await rejectNonPrivateCallback(ctx)) return;
-
-  const [, sessionId] = ctx.callbackQuery.data.split(":");
-  const session = sessions.get(ctx.from.id);
-
-  if (!session || session.id !== sessionId || session.status !== "ready_to_submit") {
-    await rejectStaleCallback(ctx, ctx.from.id);
-    return;
-  }
-
-  sessions.delete(ctx.from.id);
-  await ctx.answerCallbackQuery({ text: "Анкета завершена." });
-  await ctx.reply(
-    "Анкета заполнена. Передача заявки менеджерам пока не подключена.",
-    { reply_markup: { remove_keyboard: true } },
-  );
-  await showDirectionMenu(ctx, ctx.from.id);
-});
-
 // Текст сохраняем только на шагах свободного ввода или телефона.
 bot.on("message:text", async (ctx) => {
   if (ctx.chat.type !== "private") return;
@@ -251,6 +268,13 @@ bot.on("message:text", async (ctx) => {
   if (!userId) return;
 
   const text = ctx.message.text.trim();
+
+  if (text === "Назад") {
+    const session = sessions.get(userId);
+    if (session) await returnToPreviousStep(ctx, userId, session);
+    else await showDirectionMenu(ctx, userId);
+    return;
+  }
 
   if (text === "Отменить") {
     if (sessions.has(userId)) await cancelSurvey(ctx, userId);
@@ -262,6 +286,12 @@ bot.on("message:text", async (ctx) => {
   if (!session) return;
 
   const question = getCurrentQuestion(session);
+  if (!question) {
+    await ctx.reply("Анкета уже заполнена. Нажмите «Назад» или отправьте /start, чтобы начать заново.");
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
   if (question?.kind !== "text" && question?.kind !== "phone") {
     await ctx.reply("Выберите один из вариантов кнопкой.");
     await showCurrentQuestion(ctx, session);
@@ -293,11 +323,17 @@ bot.on("message:contact", async (ctx) => {
   const session = sessions.get(userId);
   const question = session && getCurrentQuestion(session);
 
-  if (!session || question?.kind !== "phone") {
-    if (session) {
-      await ctx.reply("Сейчас нужно ответить на вопрос текстом или выбрать вариант.");
-      await showCurrentQuestion(ctx, session);
-    }
+  if (!session) return;
+
+  if (!question) {
+    await ctx.reply("Анкета уже заполнена. Нажмите «Назад» или отправьте /start, чтобы начать заново.");
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
+  if (question.kind !== "phone") {
+    await ctx.reply("Сейчас нужно ответить на вопрос текстом или выбрать вариант.");
+    await showCurrentQuestion(ctx, session);
     return;
   }
 

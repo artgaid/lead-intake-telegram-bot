@@ -124,7 +124,7 @@ export function createSurveySession(direction: Direction): SurveySession {
 }
 
 export function getCurrentQuestion(session: SurveySession): SurveyQuestion | undefined {
-  // После завершения анкеты текущего вопроса нет — показываем экран отправки.
+  // После последнего ответа текущего вопроса нет — показываем экран завершения.
   if (session.status !== "filling") return undefined;
   return surveys[session.direction][session.questionIndex];
 }
@@ -153,10 +153,26 @@ export function saveAnswer(session: SurveySession, value: string): boolean {
   session.questionIndex += 1;
 
   if (session.questionIndex >= getSurveyLength(session.direction)) {
-    // Все вопросы отвечены; дальше доступна только кнопка отправки.
+    // Все вопросы отвечены; сессия ждёт следующего сценария завершения анкеты.
     session.status = "ready_to_submit";
   }
 
+  return true;
+}
+
+export function moveSurveyBack(session: SurveySession): boolean {
+  if (session.questionIndex === 0) return false;
+
+  const questions = surveys[session.direction];
+  const previousIndex = session.questionIndex - 1;
+
+  // При возврате удаляем ответ на изменяемом шаге и все ответы после него.
+  for (const question of questions.slice(previousIndex)) {
+    delete session.answers[question.key];
+  }
+
+  session.questionIndex = previousIndex;
+  session.status = "filling";
   return true;
 }
 
