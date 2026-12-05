@@ -1,6 +1,14 @@
 // Загружаем настройки из локального файла .env.
 import "dotenv/config";
-import { Bot, InlineKeyboard } from "grammy";
+import { randomUUID } from "node:crypto";
+import { Bot, Context, InlineKeyboard, Keyboard } from "grammy";
+import {
+  createSurveySession,
+  Direction,
+  getCurrentQuestion,
+  saveAnswer,
+  SurveySession,
+} from "./surveys.js";
 
 // Токен нужен для подключения к Telegram Bot API.
 const token = process.env.BOT_TOKEN;
@@ -9,52 +17,327 @@ if (!token) {
   throw new Error("Не задан BOT_TOKEN. Скопируйте .env.example в .env и добавьте токен бота.");
 }
 
-// Создаём экземпляр бота, который будет получать обновления от Telegram.
 const bot = new Bot(token);
 
-// Направления выводятся отдельными строками, чтобы их было удобно нажимать с телефона.
-const directionKeyboard = new InlineKeyboard()
-  .text("SEO-продвижение", "direction:seo")
-  .row()
-  .text("Услуги колл-центра", "direction:call-center")
-  .row()
-  .text("Лиды", "direction:leads");
+// Для MVP данные живут в памяти: после перезапуска незавершённые анкеты сбросятся.
+const sessions = new Map<number, SurveySession>();
+const activeMenuIds = new Map<number, string>();
 
-const directions = new Map([
-  ["direction:seo", "SEO-продвижение"],
-  ["direction:call-center", "Услуги колл-центра"],
-  ["direction:leads", "Лиды"],
-]);
+// Преобразуем короткий ключ из callback-кнопки в тип направления анкеты.
+const directionByKey: Record<string, Direction> = {
+  seo: "seo",
+  "call-center": "call-center",
+  leads: "leads",
+};
 
-// Команда /start показывает приветствие и меню выбора направления.
-bot.command("start", async (ctx) => {
-  await ctx.reply(
-    "Здравствуйте! Ответьте на несколько вопросов — и мы подготовим заявку. Скоро свяжемся с вами.",
-  );
+function createDirectionKeyboard(menuId: string): InlineKeyboard {
+  // menuId включён в callback, чтобы кнопки из старого меню нельзя было использовать повторно.
+  return new InlineKeyboard()
+    .text("SEO-продвижение", `direction:${menuId}:seo`)
+    .row()
+    .text("Услуги колл-центра", `direction:${menuId}:call-center`)
+    .row()
+    .text("Лиды", `direction:${menuId}:leads`);
+}
+
+async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
+  // Идентификатор меню делает кнопки от предыдущих /start или отмены недействительными.
+  const menuId = randomUUID();
+  activeMenuIds.set(userId, menuId);
+
   await ctx.reply("Какое направление вас интересует?", {
-    reply_markup: directionKeyboard,
+    reply_markup: createDirectionKeyboard(menuId),
   });
-});
+}
 
-// Пока анкеты не подключены, подтверждаем выбранное направление отдельным сообщением.
-bot.callbackQuery(/^direction:/, async (ctx) => {
-  const selectedDirection = directions.get(ctx.callbackQuery.data);
+function createCancelKeyboard(sessionId: string): InlineKeyboard {
+  // Привязываем отмену к конкретной анкете, а не только к пользователю.
+  return new InlineKeyboard().text("Отменить", `cancel:${sessionId}`);
+}
 
-  if (!selectedDirection) {
-    await ctx.answerCallbackQuery();
+async function showCurrentQuestion(ctx: Context, session: SurveySession): Promise<void> {
+  const question = getCurrentQuestion(session);
+
+  // Если вопросов больше нет, пользователь может завершить анкету или отменить её.
+  if (!question) {
+    const keyboard = new InlineKeyboard()
+      .text("Отправить заявку", `submit:${session.id}`)
+      .row()
+      .text("Отменить", `cancel:${session.id}`);
+
+    await ctx.reply("Анкета заполнена. Нажмите «Отправить заявку».", {
+      reply_markup: keyboard,
+    });
     return;
   }
 
-  await ctx.answerCallbackQuery({ text: "Выбор принят." });
-  await ctx.reply(`Вы выбрали: ${selectedDirection}. Анкету добавим следующим шагом.`);
+  // Для вопросов с фиксированными вариантами создаём кнопку на каждый ответ.
+  if (question.kind === "choice") {
+    const keyboard = new InlineKeyboard();
+    for (const [optionIndex, option] of question.options.entries()) {
+      keyboard.text(option.label, `answer:${session.id}:${session.questionIndex}:${optionIndex}`).row();
+    }
+    keyboard.text("Отменить", `cancel:${session.id}`);
+    await ctx.reply(question.prompt, { reply_markup: keyboard });
+    return;
+  }
+
+  if (question.kind === "phone") {
+    // Telegram может сразу подставить номер пользователя; текстовый ввод остаётся запасным способом.
+    const keyboard = new Keyboard()
+      .requestContact("Поделиться телефоном")
+      .row()
+      .text("Отменить")
+      .resized();
+
+    await ctx.reply(`${question.prompt}\nМожно поделиться контактом или ввести номер текстом.`, {
+      reply_markup: keyboard,
+    });
+    return;
+  }
+
+  // Для текстовых вопросов достаточно показать текст и кнопку отмены.
+  await ctx.reply(question.prompt, { reply_markup: createCancelKeyboard(session.id) });
+}
+
+async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
+  // Удаляем прогресс и сразу предлагаем начать заново с выбора направления.
+  sessions.delete(userId);
+  await ctx.reply("Заполнение отменено.", { reply_markup: { remove_keyboard: true } });
+  await showDirectionMenu(ctx, userId);
+}
+
+async function rejectStaleCallback(ctx: Context, userId: number): Promise<void> {
+  // Callback может прийти от старой кнопки, если пользователь уже перешёл дальше.
+  await ctx.answerCallbackQuery({ text: "Эта кнопка устарела. Продолжите с текущего вопроса." });
+  const session = sessions.get(userId);
+  if (session) await showCurrentQuestion(ctx, session);
+}
+
+async function rejectNonPrivateCallback(ctx: Context): Promise<boolean> {
+  // Анкеты содержат телефон и описание проекта, поэтому обрабатываем их только в личке.
+  if (ctx.chat?.type === "private") return false;
+  await ctx.answerCallbackQuery({ text: "Откройте бота в личных сообщениях." });
+  return true;
+}
+
+// /start сбрасывает предыдущую анкету и показывает приветствие с меню.
+bot.command("start", async (ctx) => {
+  if (ctx.chat.type !== "private") {
+    await ctx.reply("Пожалуйста, откройте бота в личных сообщениях.");
+    return;
+  }
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  // Новый запуск сбрасывает незавершённую анкету и старое меню.
+  sessions.delete(userId);
+  await ctx.reply(
+    "Здравствуйте! Ответьте на несколько вопросов — и мы подготовим заявку. Скоро свяжемся с вами.",
+    { reply_markup: { remove_keyboard: true } },
+  );
+  await showDirectionMenu(ctx, userId);
 });
 
-// Ловим ошибки обработчиков, чтобы видеть их в консоли.
+// /cancel дублирует кнопку отмены, чтобы можно было прервать анкету командой.
+bot.command("cancel", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  if (!sessions.has(userId)) {
+    await ctx.reply("Сейчас анкета не заполняется.", { reply_markup: { remove_keyboard: true } });
+    await showDirectionMenu(ctx, userId);
+    return;
+  }
+
+  await cancelSurvey(ctx, userId);
+});
+
+// Нажатие на направление создаёт новую сессию и показывает первый вопрос.
+bot.callbackQuery(/^direction:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, menuId, directionKey] = ctx.callbackQuery.data.split(":");
+  const direction = directionByKey[directionKey];
+
+  if (!menuId || !direction || activeMenuIds.get(ctx.from.id) !== menuId) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  activeMenuIds.delete(ctx.from.id);
+  await ctx.answerCallbackQuery({ text: "Направление выбрано." });
+  const session = createSurveySession(direction);
+  sessions.set(ctx.from.id, session);
+  await showCurrentQuestion(ctx, session);
+});
+
+// Обрабатываем выбор только для того шага и той сессии, где была показана кнопка.
+bot.callbackQuery(/^answer:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, sessionId, stepText, optionText] = ctx.callbackQuery.data.split(":");
+  const session = sessions.get(ctx.from.id);
+  const question = session && getCurrentQuestion(session);
+  const stepIndex = Number(stepText);
+  const optionIndex = Number(optionText);
+
+  if (
+    !session ||
+    session.id !== sessionId ||
+    session.questionIndex !== stepIndex ||
+    question?.kind !== "choice" ||
+    !Number.isInteger(optionIndex) ||
+    optionIndex < 0 ||
+    optionIndex >= question.options.length
+  ) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  const answer = question.options[optionIndex].value;
+  if (!saveAnswer(session, answer)) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  await ctx.answerCallbackQuery({ text: "Ответ сохранён." });
+  await showCurrentQuestion(ctx, session);
+});
+
+// Игнорируем кнопку отмены, если она относится к уже завершённой или другой анкете.
+bot.callbackQuery(/^cancel:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, sessionId] = ctx.callbackQuery.data.split(":");
+  const session = sessions.get(ctx.from.id);
+
+  if (!session || session.id !== sessionId) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  await ctx.answerCallbackQuery({ text: "Анкета отменена." });
+  await cancelSurvey(ctx, ctx.from.id);
+});
+
+// Пока отправка менеджерам не подключена, финальная кнопка честно показывает заглушку.
+bot.callbackQuery(/^submit:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, sessionId] = ctx.callbackQuery.data.split(":");
+  const session = sessions.get(ctx.from.id);
+
+  if (!session || session.id !== sessionId || session.status !== "ready_to_submit") {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  sessions.delete(ctx.from.id);
+  await ctx.answerCallbackQuery({ text: "Анкета завершена." });
+  await ctx.reply(
+    "Анкета заполнена. Передача заявки менеджерам пока не подключена.",
+    { reply_markup: { remove_keyboard: true } },
+  );
+  await showDirectionMenu(ctx, ctx.from.id);
+});
+
+// Текст сохраняем только на шагах свободного ввода или телефона.
+bot.on("message:text", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  const text = ctx.message.text.trim();
+
+  if (text === "Отменить") {
+    if (sessions.has(userId)) await cancelSurvey(ctx, userId);
+    else await showDirectionMenu(ctx, userId);
+    return;
+  }
+
+  const session = sessions.get(userId);
+  if (!session) return;
+
+  const question = getCurrentQuestion(session);
+  if (question?.kind !== "text" && question?.kind !== "phone") {
+    await ctx.reply("Выберите один из вариантов кнопкой.");
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
+  if (!saveAnswer(session, text)) {
+    const hint = question.kind === "phone"
+      ? "Введите номер в международном формате, например +7 900 000-00-00."
+      : "Ответ не должен быть пустым.";
+    await ctx.reply(hint);
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
+  if (question.kind === "phone") {
+    await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
+  }
+  await showCurrentQuestion(ctx, session);
+});
+
+// Контакт Telegram принимаем только на телефонном шаге текущей анкеты.
+bot.on("message:contact", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  const session = sessions.get(userId);
+  const question = session && getCurrentQuestion(session);
+
+  if (!session || question?.kind !== "phone") {
+    if (session) {
+      await ctx.reply("Сейчас нужно ответить на вопрос текстом или выбрать вариант.");
+      await showCurrentQuestion(ctx, session);
+    }
+    return;
+  }
+
+  // Принимаем contact только если Telegram подтвердил, что он принадлежит отправителю.
+  if (ctx.message.contact.user_id !== userId) {
+    await ctx.reply("Поделитесь своим контактом или введите номер телефона вручную.");
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
+  if (!saveAnswer(session, ctx.message.contact.phone_number)) {
+    await ctx.reply("Не удалось принять номер. Введите его текстом.");
+    await showCurrentQuestion(ctx, session);
+    return;
+  }
+
+  await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
+  await showCurrentQuestion(ctx, session);
+});
+
+// Остальные типы сообщений не продвигают анкету; бот повторяет актуальный вопрос.
+bot.on("message", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  const session = sessions.get(userId);
+  if (!session) return;
+
+  await ctx.reply("Пожалуйста, ответьте текстом или выберите вариант кнопкой.");
+  await showCurrentQuestion(ctx, session);
+});
+
+// Ошибки Telegram API и обработчиков выводим в консоль процесса.
 bot.catch((error) => {
   console.error("Ошибка при обработке обновления:", error);
 });
 
-// Запускаем получение сообщений через long polling.
+// Long polling получает обновления от Telegram без отдельного webhook-сервера.
 bot.start({
   onStart: (botInfo) => {
     console.log(`Бот @${botInfo.username} запущен.`);
