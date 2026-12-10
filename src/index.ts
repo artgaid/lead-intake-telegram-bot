@@ -24,12 +24,111 @@ const bot = new Bot(token);
 const sessions = new Map<number, SurveySession>();
 const activeMenuIds = new Map<number, string>();
 
+// Показываем идентификатор группы для настройки MANAGERS_CHAT_ID.
+bot.command("chatid", async (ctx) => {
+  if (ctx.chat.type !== "group" && ctx.chat.type !== "supergroup") {
+    await ctx.reply("Команда /chatid работает только в группе.");
+    return;
+  }
+
+  await ctx.reply(`ID этой группы: ${ctx.chat.id}`);
+});
+
 // Преобразуем короткий ключ из callback-кнопки в тип направления анкеты.
 const directionByKey: Record<string, Direction> = {
   seo: "seo",
   "call-center": "call-center",
   leads: "leads",
 };
+
+const directionLabels: Record<Direction, string> = {
+  seo: "SEO-продвижение",
+  "call-center": "Услуги колл-центра",
+  leads: "Лиды",
+};
+
+const answerLabels: Record<string, string> = {
+  interest: "Что интересует",
+  industry: "Направление деятельности",
+  website: "Сайт",
+  businessType: "Сфера компании",
+  hasClientBase: "Своя база клиентов",
+  serviceType: "Тип услуги",
+  leadType: "Тип лидов",
+  leadTemperature: "Температура лидов",
+  budget: "Бюджет",
+  description: "Описание задачи",
+  phone: "Телефон",
+};
+
+function formatApplication(session: SurveySession, ctx: Context): string {
+  const user = ctx.from;
+  const name = [user?.first_name, user?.last_name].filter(Boolean).join(" ");
+  const contact = [
+    name || undefined,
+    user?.username ? `@${user.username}` : undefined,
+    user?.id ? `Telegram ID: ${user.id}` : undefined,
+  ].filter(Boolean).join(" · ");
+
+  const answers = Object.entries(session.answers)
+    .map(([key, value]) => `${answerLabels[key] ?? key}: ${value}`)
+    .join("\n");
+
+  return [
+    `Новая заявка — ${directionLabels[session.direction]}`,
+    contact ? `Контакт: ${contact}` : undefined,
+    "",
+    answers,
+  ].filter((line) => line !== undefined).join("\n");
+}
+
+function createRetryKeyboard(session: SurveySession): InlineKeyboard {
+  // Повтор доступен только после ошибки передачи; штатная отправка автоматическая.
+  return new InlineKeyboard()
+    .text("Повторить отправку", `retry:${session.id}`)
+    .row()
+    .text("Назад", `back:${session.id}:${session.questionIndex}`);
+}
+
+async function sendCompletedSurvey(ctx: Context, userId: number, session: SurveySession): Promise<void> {
+  const managersChatId = process.env.MANAGERS_CHAT_ID?.trim();
+  const message = formatApplication(session, ctx);
+
+  if (!managersChatId) {
+    await ctx.reply(
+      "Анкета заполнена, но чат менеджеров ещё не настроен. Ответы сохранены — попробуйте отправить позже.",
+      { reply_markup: createRetryKeyboard(session) },
+    );
+    return;
+  }
+
+  // Оставляем запас до лимита Telegram, чтобы заявка целиком помещалась в одно сообщение.
+  if (message.length > 4000) {
+    await ctx.reply(
+      "Не удалось отправить заявку: ответ получился слишком длинным. Нажмите «Назад», чтобы сократить его.",
+      { reply_markup: createRetryKeyboard(session) },
+    );
+    return;
+  }
+
+  try {
+    await bot.api.sendMessage(managersChatId, message);
+  } catch (error) {
+    // Не удаляем сессию: пользователь сможет повторить отправку после настройки чата.
+    console.error("Не удалось отправить заявку менеджерам:", error);
+    await ctx.reply(
+      "Не получилось передать заявку менеджерам. Ответы сохранены — попробуйте ещё раз позже.",
+      { reply_markup: createRetryKeyboard(session) },
+    );
+    return;
+  }
+
+  // Удаляем анкету после подтверждённого ответа Telegram, чтобы не отправить её повторно.
+  sessions.delete(userId);
+  await ctx.reply("Спасибо! Заявка отправлена менеджерам. Скоро с вами свяжутся.", {
+    reply_markup: { remove_keyboard: true },
+  });
+}
 
 function createDirectionKeyboard(menuId: string): InlineKeyboard {
   // menuId включён в callback, чтобы кнопки из старого меню нельзя было использовать повторно.
@@ -54,19 +153,16 @@ async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
 function createNavigationKeyboard(session: SurveySession): InlineKeyboard {
   // Идентификатор сессии и номер шага не дают старой кнопке менять новую анкету.
   return new InlineKeyboard()
-    .text("Назад", `back:${session.id}:${session.questionIndex}`)
-    .text("Отменить", `cancel:${session.id}`);
+    .text("Назад", `back:${session.id}:${session.questionIndex}`);
 }
 
 async function showCurrentQuestion(ctx: Context, session: SurveySession): Promise<void> {
   const question = getCurrentQuestion(session);
 
-  // После последнего ответа показываем завершение анкеты и оставляем навигацию.
+  // Завершённая анкета обрабатывается автоматически после последнего ответа.
   if (!question) {
-    const keyboard = createNavigationKeyboard(session);
-
-    await ctx.reply("Спасибо! Вы ответили на все вопросы. Передача менеджерам пока не подключена.", {
-      reply_markup: keyboard,
+    await ctx.reply("Анкета уже заполнена. Повторите отправку или нажмите «Назад».", {
+      reply_markup: createRetryKeyboard(session),
     });
     return;
   }
@@ -77,8 +173,7 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     for (const [optionIndex, option] of question.options.entries()) {
       keyboard.text(option.label, `answer:${session.id}:${session.questionIndex}:${optionIndex}`).row();
     }
-    keyboard.text("Назад", `back:${session.id}:${session.questionIndex}`)
-      .text("Отменить", `cancel:${session.id}`);
+    keyboard.text("Назад", `back:${session.id}:${session.questionIndex}`);
     await ctx.reply(question.prompt, { reply_markup: keyboard });
     return;
   }
@@ -89,7 +184,6 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
       .requestContact("Поделиться телефоном")
       .row()
       .text("Назад")
-      .text("Отменить")
       .resized();
 
     await ctx.reply(`${question.prompt}\nМожно поделиться контактом или ввести номер текстом.`, {
@@ -260,6 +354,22 @@ bot.callbackQuery(/^cancel:/, async (ctx) => {
   await cancelSurvey(ctx, ctx.from.id);
 });
 
+// Повторяем отправку только для той завершённой анкеты, откуда пришла кнопка.
+bot.callbackQuery(/^retry:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, sessionId] = ctx.callbackQuery.data.split(":");
+  const session = sessions.get(ctx.from.id);
+
+  if (!session || session.id !== sessionId || session.status !== "ready_to_submit") {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  await ctx.answerCallbackQuery({ text: "Повторяю отправку." });
+  await sendCompletedSurvey(ctx, ctx.from.id, session);
+});
+
 // Текст сохраняем только на шагах свободного ввода или телефона.
 bot.on("message:text", async (ctx) => {
   if (ctx.chat.type !== "private") return;
@@ -287,7 +397,6 @@ bot.on("message:text", async (ctx) => {
 
   const question = getCurrentQuestion(session);
   if (!question) {
-    await ctx.reply("Анкета уже заполнена. Нажмите «Назад» или отправьте /start, чтобы начать заново.");
     await showCurrentQuestion(ctx, session);
     return;
   }
@@ -310,7 +419,11 @@ bot.on("message:text", async (ctx) => {
   if (question.kind === "phone") {
     await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
   }
-  await showCurrentQuestion(ctx, session);
+  if (session.status === "ready_to_submit") {
+    await sendCompletedSurvey(ctx, userId, session);
+  } else {
+    await showCurrentQuestion(ctx, session);
+  }
 });
 
 // Контакт Telegram принимаем только на телефонном шаге текущей анкеты.
@@ -326,7 +439,6 @@ bot.on("message:contact", async (ctx) => {
   if (!session) return;
 
   if (!question) {
-    await ctx.reply("Анкета уже заполнена. Нажмите «Назад» или отправьте /start, чтобы начать заново.");
     await showCurrentQuestion(ctx, session);
     return;
   }
@@ -351,7 +463,11 @@ bot.on("message:contact", async (ctx) => {
   }
 
   await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
-  await showCurrentQuestion(ctx, session);
+  if (session.status === "ready_to_submit") {
+    await sendCompletedSurvey(ctx, userId, session);
+  } else {
+    await showCurrentQuestion(ctx, session);
+  }
 });
 
 // Остальные типы сообщений не продвигают анкету; бот повторяет актуальный вопрос.

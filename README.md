@@ -19,7 +19,8 @@ Requirements: Node.js 22 or newer and npm.
    ```
 
 3. Add the bot token from @BotFather to `BOT_TOKEN` in `.env`.
-4. Start the bot in development mode:
+4. Add the ID of the private managers' group to `MANAGERS_CHAT_ID`. Add the bot to that group and allow it to send messages.
+5. Start the bot in development mode:
 
    ```bash
    npm run dev
@@ -32,5 +33,7 @@ Send `/start` to the bot in Telegram. The `.env` file is ignored by Git; do not 
 - `npm run dev` — run in development mode with automatic restart on file changes.
 - `npm run build` — compile TypeScript into `dist/`.
 - `npm start` — run the compiled bot.
+- `/chatid` — show the current group ID for configuring `MANAGERS_CHAT_ID`.
+- `/cancel` — cancel the current questionnaire.
 
-The `MANAGERS_CHAT_ID` setting is reserved for the next implementation stage.
+After the user's final answer, the bot sends the completed application to `MANAGERS_CHAT_ID` automatically. If delivery fails, the answers stay in memory and the user can retry. In-memory answers are lost when the bot process restarts.
