@@ -38,4 +38,4 @@ Send `/start` to the bot in Telegram. The `.env` file is ignored by Git; do not 
 - `/chatid` — show the current group ID for configuring `MANAGERS_CHAT_ID`.
 - `/cancel` — cancel the current questionnaire.
 
-After the user's final answer, the bot sends the completed application to `MANAGERS_CHAT_ID` automatically. In-progress questionnaires and applications awaiting retry are stored in `data/sessions.json` and restored after a restart. The `data/` directory is ignored by Git and contains personal data; keep it on the machine running the bot and do not commit it.
+After the user's final answer, the bot sends the completed application to `MANAGERS_CHAT_ID` automatically. In-progress questionnaires and applications awaiting retry are stored in `data/sessions.json` and restored after a restart. Sessions are deleted after 30 days without activity. The `data/` directory is ignored by Git and contains personal data; keep it on the machine running the bot and do not commit it.

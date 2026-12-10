@@ -10,7 +10,7 @@ import {
   saveAnswer,
   SurveySession,
 } from "./surveys.js";
-import { loadSurveySessions, saveSurveySessions } from "./sessionStore.js";
+import { loadSurveySessions, removeExpiredSurveySessions, saveSurveySessions } from "./sessionStore.js";
 
 // Токен нужен для подключения к Telegram Bot API.
 const token = process.env.BOT_TOKEN;
@@ -22,7 +22,9 @@ if (!token) {
 const bot = new Bot(token);
 
 // В памяти храним быстрый доступ, а файл восстанавливает анкеты после перезапуска.
-const sessions = loadSurveySessions();
+const loadedSessions = loadSurveySessions();
+const sessions = loadedSessions.sessions;
+const expiredSessionUserIds = loadedSessions.expiredUserIds;
 const activeMenuIds = new Map<number, string>();
 const newApplicationMenuIds = new Map<number, string>();
 
@@ -228,6 +230,39 @@ async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
   });
 }
 
+function cleanupExpiredSessions(): void {
+  for (const userId of removeExpiredSurveySessions(sessions)) {
+    expiredSessionUserIds.add(userId);
+  }
+}
+
+// Удаляем просроченные анкеты регулярно и при каждом обновлении от пользователя.
+const sessionCleanupTimer = setInterval(cleanupExpiredSessions, 60 * 60 * 1000);
+sessionCleanupTimer.unref();
+
+bot.use(async (ctx, next) => {
+  cleanupExpiredSessions();
+  const userId = ctx.from?.id;
+  if (!userId || ctx.chat?.type !== "private") return next();
+
+  const messageText = ctx.message && "text" in ctx.message ? ctx.message.text ?? "" : "";
+  const startsNewFlow = /^\/(?:start|seo|call_center|leads)(?:@\w+)?(?:\s|$)/.test(messageText);
+  if (startsNewFlow) {
+    expiredSessionUserIds.delete(userId);
+    return next();
+  }
+
+  if (!expiredSessionUserIds.delete(userId)) return next();
+
+  if (ctx.callbackQuery) {
+    await ctx.answerCallbackQuery({ text: "Срок заполнения анкеты истёк." });
+  }
+  await ctx.reply("Срок заполнения анкеты истёк — незавершённые данные удалены. Выберите направление, чтобы начать заново.", {
+    reply_markup: { remove_keyboard: true },
+  });
+  await showDirectionMenu(ctx, userId);
+});
+
 function createNavigationKeyboard(session: SurveySession): InlineKeyboard {
   // Идентификатор сессии и номер шага не дают старой кнопке менять новую анкету.
   return new InlineKeyboard()
@@ -283,6 +318,7 @@ async function startSurvey(ctx: Context, userId: number, direction: Direction): 
   // Любой новый выбор направления начинает чистую анкету и гасит старые меню.
   activeMenuIds.delete(userId);
   newApplicationMenuIds.delete(userId);
+  expiredSessionUserIds.delete(userId);
 
   const session = createSurveySession(direction);
   sessions.set(userId, session);
@@ -493,6 +529,8 @@ bot.callbackQuery(/^retry:/, async (ctx) => {
     return;
   }
 
+  session.lastActivityAt = Date.now();
+  persistSessions();
   await ctx.answerCallbackQuery({ text: "Повторяю отправку." });
   await sendCompletedSurvey(ctx, ctx.from.id, session);
 });

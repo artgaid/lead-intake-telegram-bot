@@ -6,6 +6,7 @@ import { Direction, SurveySession } from "./surveys.js";
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const storeDirectory = resolve(projectRoot, "data");
 const storePath = resolve(storeDirectory, "sessions.json");
+export const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function isSurveySession(value: unknown): value is SurveySession {
   if (!value || typeof value !== "object") return false;
@@ -19,14 +20,15 @@ function isSurveySession(value: unknown): value is SurveySession {
     Number.isInteger(session.questionIndex) &&
     (session.questionIndex ?? -1) >= 0 &&
     (session.status === "filling" || session.status === "ready_to_submit") &&
+    (session.lastActivityAt === undefined || Number.isFinite(session.lastActivityAt)) &&
     !!session.answers &&
     typeof session.answers === "object" &&
     Object.values(session.answers).every((answer) => typeof answer === "string")
   );
 }
 
-export function loadSurveySessions(): Map<number, SurveySession> {
-  if (!existsSync(storePath)) return new Map();
+export function loadSurveySessions(): { sessions: Map<number, SurveySession>; expiredUserIds: Set<number> } {
+  if (!existsSync(storePath)) return { sessions: new Map(), expiredUserIds: new Set() };
 
   const parsed: unknown = JSON.parse(readFileSync(storePath, "utf8"));
   if (!Array.isArray(parsed)) {
@@ -34,6 +36,9 @@ export function loadSurveySessions(): Map<number, SurveySession> {
   }
 
   const sessions = new Map<number, SurveySession>();
+  const expiredUserIds = new Set<number>();
+  let migratedLegacyEntries = false;
+  const now = Date.now();
   for (const entry of parsed) {
     if (
       !Array.isArray(entry) ||
@@ -44,10 +49,38 @@ export function loadSurveySessions(): Map<number, SurveySession> {
       throw new Error("В файле сохранённых анкет найдена некорректная запись.");
     }
 
-    sessions.set(entry[0] as number, entry[1]);
+    const session = entry[1];
+    // Старые сохранения без отметки активности начинаем считать активными с момента миграции.
+    if (!Number.isFinite(session.lastActivityAt)) {
+      session.lastActivityAt = now;
+      migratedLegacyEntries = true;
+    }
+
+    if (now - session.lastActivityAt >= SESSION_RETENTION_MS) {
+      expiredUserIds.add(entry[0] as number);
+    } else {
+      sessions.set(entry[0] as number, session);
+    }
   }
 
-  return sessions;
+  if (migratedLegacyEntries || expiredUserIds.size > 0) saveSurveySessions(sessions);
+  return { sessions, expiredUserIds };
+}
+
+export function removeExpiredSurveySessions(
+  sessions: Map<number, SurveySession>,
+  now = Date.now(),
+): number[] {
+  const expiredUserIds: number[] = [];
+  for (const [userId, session] of sessions) {
+    if (now - session.lastActivityAt >= SESSION_RETENTION_MS) {
+      sessions.delete(userId);
+      expiredUserIds.push(userId);
+    }
+  }
+
+  if (expiredUserIds.length > 0) saveSurveySessions(sessions);
+  return expiredUserIds;
 }
 
 export function saveSurveySessions(sessions: Map<number, SurveySession>): void {

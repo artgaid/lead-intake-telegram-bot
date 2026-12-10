@@ -33,6 +33,7 @@ export type SurveySession = {
   questionIndex: number;
   answers: Record<string, string>;
   status: SurveyStatus;
+  lastActivityAt: number;
 };
 
 // Анкеты описаны данными: общий обработчик показывает нужный вопрос и сохраняет ответ.
@@ -120,6 +121,7 @@ export function createSurveySession(direction: Direction): SurveySession {
     questionIndex: 0,
     answers: {},
     status: "filling",
+    lastActivityAt: Date.now(),
   };
 }
 
@@ -157,6 +159,8 @@ export function saveAnswer(session: SurveySession, value: string): boolean {
     session.status = "ready_to_submit";
   }
 
+  session.lastActivityAt = Date.now();
+
   return true;
 }
 
@@ -173,6 +177,7 @@ export function moveSurveyBack(session: SurveySession): boolean {
 
   session.questionIndex = previousIndex;
   session.status = "filling";
+  session.lastActivityAt = Date.now();
   return true;
 }
 
