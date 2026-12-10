@@ -65,28 +65,77 @@ const answerLabels: Record<string, string> = {
   leadTemperature: "Температура лидов",
   budget: "Бюджет",
   description: "Описание задачи",
-  phone: "Телефон",
 };
 
-function formatApplication(session: SurveySession, ctx: Context): string {
+const freeTextAnswerKeys = new Set(["industry", "website", "budget", "description"]);
+
+type FormattedApplication = {
+  html: string;
+  plainText: string;
+};
+
+function escapeHtml(value: string): string {
+  // Экранируем текст пользователя перед вставкой в HTML-разметку Telegram.
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function formatApplication(session: SurveySession, ctx: Context): FormattedApplication {
   const user = ctx.from;
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(" ");
-  const contact = [
-    name || undefined,
-    user?.username ? `@${user.username}` : undefined,
-    user?.id ? `Telegram ID: ${user.id}` : undefined,
-  ].filter(Boolean).join(" · ");
+  // Явная зона времени сохраняет московское время независимо от настроек сервера.
+  const receivedAt = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(new Date());
+
+  const contacts = [
+    name ? { label: "Имя", value: name } : undefined,
+    user?.username ? { label: "Telegram", value: `@${user.username}` } : undefined,
+    user?.id ? { label: "Telegram ID", value: String(user.id) } : undefined,
+    { label: "Телефон", value: session.answers.phone ?? "не указан" },
+  ].filter((contact) => contact !== undefined);
 
   const answers = Object.entries(session.answers)
-    .map(([key, value]) => `${answerLabels[key] ?? key}: ${value}`)
-    .join("\n");
+    .filter(([key]) => key !== "phone")
+    .map(([key, value]) => {
+      const label = answerLabels[key] ?? key;
+      const isFreeText = freeTextAnswerKeys.has(key);
 
-  return [
-    `Новая заявка — ${directionLabels[session.direction]}`,
-    contact ? `Контакт: ${contact}` : undefined,
+      return {
+        plainText: isFreeText ? `${label}:\n${value}` : `${label}: ${value}`,
+        html: isFreeText
+          ? `${escapeHtml(label)}:\n<blockquote>${escapeHtml(value)}</blockquote>`
+          : `${escapeHtml(label)}: <b>${escapeHtml(value)}</b>`,
+      };
+    });
+
+  const plainText = [
+    `📥 Новая заявка — ${directionLabels[session.direction]}`,
+    `🕒 Поступила: ${receivedAt} (МСК)`,
     "",
-    answers,
-  ].filter((line) => line !== undefined).join("\n");
+    "👤 Контакты",
+    contacts.map(({ label, value }) => `${label}: ${value}`).join("\n"),
+    "",
+    "📋 Ответы",
+    answers.map((answer) => answer.plainText).join("\n\n"),
+  ].join("\n");
+
+  const html = [
+    `<b>📥 Новая заявка — ${escapeHtml(directionLabels[session.direction])}</b>`,
+    `<b>🕒 Поступила:</b> ${escapeHtml(receivedAt)} (МСК)`,
+    "",
+    "<b>👤 Контакты</b>",
+    contacts.map(({ label, value }) => `<b>${escapeHtml(label)}:</b> ${escapeHtml(value)}`).join("\n"),
+    "",
+    "<b>📋 Ответы</b>",
+    answers.map((answer) => answer.html).join("\n\n"),
+  ].join("\n");
+
+  return { html, plainText };
 }
 
 function createRetryKeyboard(session: SurveySession): InlineKeyboard {
@@ -107,7 +156,7 @@ function createNewApplicationKeyboard(userId: number): InlineKeyboard {
 
 async function sendCompletedSurvey(ctx: Context, userId: number, session: SurveySession): Promise<void> {
   const managersChatId = process.env.MANAGERS_CHAT_ID?.trim();
-  const message = formatApplication(session, ctx);
+  const application = formatApplication(session, ctx);
 
   if (!managersChatId) {
     await ctx.reply(
@@ -118,7 +167,7 @@ async function sendCompletedSurvey(ctx: Context, userId: number, session: Survey
   }
 
   // Оставляем запас до лимита Telegram, чтобы заявка целиком помещалась в одно сообщение.
-  if (message.length > 4000) {
+  if (application.plainText.length > 4000) {
     await ctx.reply(
       "Не удалось отправить заявку: ответ получился слишком длинным. Нажмите «Назад», чтобы сократить его.",
       { reply_markup: createRetryKeyboard(session) },
@@ -127,7 +176,7 @@ async function sendCompletedSurvey(ctx: Context, userId: number, session: Survey
   }
 
   try {
-    await bot.api.sendMessage(managersChatId, message);
+    await bot.api.sendMessage(managersChatId, application.html, { parse_mode: "HTML" });
   } catch (error) {
     // Не удаляем сессию: пользователь сможет повторить отправку после настройки чата.
     console.error("Не удалось отправить заявку менеджерам:", error);
