@@ -3,6 +3,7 @@ dist/
 .env
 .env.*
 !.env.example
+data/
 .DS_Store
 
 .idea/

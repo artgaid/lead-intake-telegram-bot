@@ -10,6 +10,7 @@ import {
   saveAnswer,
   SurveySession,
 } from "./surveys.js";
+import { loadSurveySessions, saveSurveySessions } from "./sessionStore.js";
 
 // Токен нужен для подключения к Telegram Bot API.
 const token = process.env.BOT_TOKEN;
@@ -20,10 +21,19 @@ if (!token) {
 
 const bot = new Bot(token);
 
-// Для MVP данные живут в памяти: после перезапуска незавершённые анкеты сбросятся.
-const sessions = new Map<number, SurveySession>();
+// В памяти храним быстрый доступ, а файл восстанавливает анкеты после перезапуска.
+const sessions = loadSurveySessions();
 const activeMenuIds = new Map<number, string>();
 const newApplicationMenuIds = new Map<number, string>();
+
+function persistSessions(): void {
+  saveSurveySessions(sessions);
+}
+
+function deleteSurveySession(userId: number): void {
+  sessions.delete(userId);
+  persistSessions();
+}
 
 // Показываем идентификатор группы для настройки MANAGERS_CHAT_ID.
 bot.command("chatid", async (ctx) => {
@@ -188,7 +198,7 @@ async function sendCompletedSurvey(ctx: Context, userId: number, session: Survey
   }
 
   // Удаляем анкету после подтверждённого ответа Telegram, чтобы не отправить её повторно.
-  sessions.delete(userId);
+  deleteSurveySession(userId);
   await ctx.reply("Спасибо! Заявка отправлена менеджерам. Скоро с вами свяжутся.", {
     reply_markup: { remove_keyboard: true },
   });
@@ -271,19 +281,19 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
 
 async function startSurvey(ctx: Context, userId: number, direction: Direction): Promise<void> {
   // Любой новый выбор направления начинает чистую анкету и гасит старые меню.
-  sessions.delete(userId);
   activeMenuIds.delete(userId);
   newApplicationMenuIds.delete(userId);
 
   const session = createSurveySession(direction);
   sessions.set(userId, session);
+  persistSessions();
   await ctx.reply(`Вы выбрали направление «${directionLabels[direction]}».`);
   await showCurrentQuestion(ctx, session);
 }
 
 async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
   // Удаляем прогресс и сразу предлагаем начать заново с выбора направления.
-  sessions.delete(userId);
+  deleteSurveySession(userId);
   await ctx.reply("Заполнение отменено.\nВыберите направление, чтобы начать заново.", {
     reply_markup: { remove_keyboard: true },
   });
@@ -297,13 +307,14 @@ async function returnToPreviousStep(
 ): Promise<void> {
   if (!moveSurveyBack(session)) {
     // У первого вопроса предыдущий экран — меню выбора направления.
-    sessions.delete(userId);
+    deleteSurveySession(userId);
     await ctx.reply("Вернулись к выбору направления.", { reply_markup: { remove_keyboard: true } });
     await showDirectionMenu(ctx, userId);
     return;
   }
 
   await ctx.reply("Вернулись к предыдущему вопросу.", { reply_markup: { remove_keyboard: true } });
+  persistSessions();
   await showCurrentQuestion(ctx, session);
 }
 
@@ -331,7 +342,7 @@ bot.command("start", async (ctx) => {
   if (!userId) return;
 
   // Новый запуск сбрасывает незавершённую анкету и старое меню.
-  sessions.delete(userId);
+  deleteSurveySession(userId);
   await ctx.reply(
     "Здравствуйте!\nОтветьте на несколько вопросов — и мы подготовим заявку.",
     { reply_markup: { remove_keyboard: true } },
@@ -430,6 +441,7 @@ bot.callbackQuery(/^answer:/, async (ctx) => {
     return;
   }
 
+  persistSessions();
   await ctx.answerCallbackQuery({ text: "Ответ сохранён." });
   await showCurrentQuestion(ctx, session);
 });
@@ -531,6 +543,7 @@ bot.on("message:text", async (ctx) => {
     return;
   }
 
+  persistSessions();
   if (question.kind === "phone") {
     await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
   }
@@ -577,6 +590,7 @@ bot.on("message:contact", async (ctx) => {
     return;
   }
 
+  persistSessions();
   await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
   if (session.status === "ready_to_submit") {
     await sendCompletedSurvey(ctx, userId, session);
