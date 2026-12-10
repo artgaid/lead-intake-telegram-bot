@@ -33,6 +33,8 @@ Send `/start` to the bot in Telegram. The `.env` file is ignored by Git; do not 
 - `npm run dev` — run in development mode with automatic restart on file changes.
 - `npm run build` — compile TypeScript into `dist/`.
 - `npm start` — run the compiled bot.
+- `/start` — start a new request; this command is registered in Telegram's command menu.
+- `/seo`, `/call_center`, `/leads` — select a request direction and open its questionnaire directly.
 - `/chatid` — show the current group ID for configuring `MANAGERS_CHAT_ID`.
 - `/cancel` — cancel the current questionnaire.
 

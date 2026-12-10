@@ -23,6 +23,7 @@ const bot = new Bot(token);
 // Для MVP данные живут в памяти: после перезапуска незавершённые анкеты сбросятся.
 const sessions = new Map<number, SurveySession>();
 const activeMenuIds = new Map<number, string>();
+const newApplicationMenuIds = new Map<number, string>();
 
 // Показываем идентификатор группы для настройки MANAGERS_CHAT_ID.
 bot.command("chatid", async (ctx) => {
@@ -38,6 +39,12 @@ bot.command("chatid", async (ctx) => {
 const directionByKey: Record<string, Direction> = {
   seo: "seo",
   "call-center": "call-center",
+  leads: "leads",
+};
+
+const directionByCommand: Record<string, Direction> = {
+  seo: "seo",
+  call_center: "call-center",
   leads: "leads",
 };
 
@@ -91,6 +98,13 @@ function createRetryKeyboard(session: SurveySession): InlineKeyboard {
     .text("Отменить", `cancel:${session.id}`);
 }
 
+function createNewApplicationKeyboard(userId: number): InlineKeyboard {
+  // Токен делает кнопку одноразовой и не даёт старому сообщению сбросить новую анкету.
+  const menuId = randomUUID();
+  newApplicationMenuIds.set(userId, menuId);
+  return new InlineKeyboard().text("Новая заявка", `new-application:${menuId}`);
+}
+
 async function sendCompletedSurvey(ctx: Context, userId: number, session: SurveySession): Promise<void> {
   const managersChatId = process.env.MANAGERS_CHAT_ID?.trim();
   const message = formatApplication(session, ctx);
@@ -129,6 +143,9 @@ async function sendCompletedSurvey(ctx: Context, userId: number, session: Survey
   await ctx.reply("Спасибо! Заявка отправлена менеджерам. Скоро с вами свяжутся.", {
     reply_markup: { remove_keyboard: true },
   });
+  await ctx.reply("Хотите оставить ещё одну заявку?", {
+    reply_markup: createNewApplicationKeyboard(userId),
+  });
 }
 
 function createDirectionKeyboard(menuId: string): InlineKeyboard {
@@ -143,6 +160,7 @@ function createDirectionKeyboard(menuId: string): InlineKeyboard {
 
 async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
   // Идентификатор меню делает кнопки от предыдущих /start или отмены недействительными.
+  newApplicationMenuIds.delete(userId);
   const menuId = randomUUID();
   activeMenuIds.set(userId, menuId);
 
@@ -202,10 +220,22 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
   });
 }
 
+async function startSurvey(ctx: Context, userId: number, direction: Direction): Promise<void> {
+  // Любой новый выбор направления начинает чистую анкету и гасит старые меню.
+  sessions.delete(userId);
+  activeMenuIds.delete(userId);
+  newApplicationMenuIds.delete(userId);
+
+  const session = createSurveySession(direction);
+  sessions.set(userId, session);
+  await ctx.reply(`Вы выбрали направление «${directionLabels[direction]}».`);
+  await showCurrentQuestion(ctx, session);
+}
+
 async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
   // Удаляем прогресс и сразу предлагаем начать заново с выбора направления.
   sessions.delete(userId);
-  await ctx.reply("Заполнение отменено. Выберите направление, чтобы начать заново.", {
+  await ctx.reply("Заполнение отменено.\nВыберите направление, чтобы начать заново.", {
     reply_markup: { remove_keyboard: true },
   });
   await showDirectionMenu(ctx, userId);
@@ -254,10 +284,40 @@ bot.command("start", async (ctx) => {
   // Новый запуск сбрасывает незавершённую анкету и старое меню.
   sessions.delete(userId);
   await ctx.reply(
-    "Здравствуйте!\nОтветьте на несколько вопросов — и мы подготовим заявку.\nСкоро свяжемся с вами.",
+    "Здравствуйте!\nОтветьте на несколько вопросов — и мы подготовим заявку.",
     { reply_markup: { remove_keyboard: true } },
   );
   await showDirectionMenu(ctx, userId);
+});
+
+// Команды направлений позволяют перейти к анкете напрямую из меню Telegram.
+for (const [command, direction] of Object.entries(directionByCommand)) {
+  bot.command(command, async (ctx) => {
+    if (ctx.chat.type !== "private") {
+      await ctx.reply("Пожалуйста, откройте бота в личных сообщениях.");
+      return;
+    }
+
+    const userId = ctx.from?.id;
+    if (!userId) return;
+
+    await startSurvey(ctx, userId, direction);
+  });
+}
+
+// Одноразовая кнопка из подтверждения отправляет пользователя к выбору направления.
+bot.callbackQuery(/^new-application:/, async (ctx) => {
+  if (await rejectNonPrivateCallback(ctx)) return;
+
+  const [, menuId] = ctx.callbackQuery.data.split(":");
+  if (newApplicationMenuIds.get(ctx.from.id) !== menuId) {
+    await rejectStaleCallback(ctx, ctx.from.id);
+    return;
+  }
+
+  newApplicationMenuIds.delete(ctx.from.id);
+  await ctx.answerCallbackQuery({ text: "Начинаем новую заявку." });
+  await showDirectionMenu(ctx, ctx.from.id);
 });
 
 // Команда /cancel отменяет анкету и возвращает к выбору направления.
@@ -289,9 +349,7 @@ bot.callbackQuery(/^direction:/, async (ctx) => {
 
   activeMenuIds.delete(ctx.from.id);
   await ctx.answerCallbackQuery({ text: "Направление выбрано." });
-  const session = createSurveySession(direction);
-  sessions.set(ctx.from.id, session);
-  await showCurrentQuestion(ctx, session);
+  await startSurvey(ctx, ctx.from.id, direction);
 });
 
 // Обрабатываем выбор только для того шага и той сессии, где была показана кнопка.
@@ -496,6 +554,18 @@ bot.on("message", async (ctx) => {
 bot.catch((error) => {
   console.error("Ошибка при обработке обновления:", error);
 });
+
+// Команда отображается в меню Telegram; если обновить меню не удалось, бот всё равно запускается.
+try {
+  await bot.api.setMyCommands([
+    { command: "start", description: "Начать новую заявку" },
+    { command: "seo", description: "Заявка: SEO-продвижение" },
+    { command: "call_center", description: "Заявка: услуги колл-центра" },
+    { command: "leads", description: "Заявка: лиды" },
+  ]);
+} catch (error) {
+  console.error("Не удалось обновить команды в меню Telegram:", error);
+}
 
 // Long polling получает обновления от Telegram без отдельного webhook-сервера.
 bot.start({
