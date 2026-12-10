@@ -87,7 +87,8 @@ function createRetryKeyboard(session: SurveySession): InlineKeyboard {
   return new InlineKeyboard()
     .text("Повторить отправку", `retry:${session.id}`)
     .row()
-    .text("Назад", `back:${session.id}:${session.questionIndex}`);
+    .text("Назад", `back:${session.id}:${session.questionIndex}`)
+    .text("Отменить", `cancel:${session.id}`);
 }
 
 async function sendCompletedSurvey(ctx: Context, userId: number, session: SurveySession): Promise<void> {
@@ -153,7 +154,8 @@ async function showDirectionMenu(ctx: Context, userId: number): Promise<void> {
 function createNavigationKeyboard(session: SurveySession): InlineKeyboard {
   // Идентификатор сессии и номер шага не дают старой кнопке менять новую анкету.
   return new InlineKeyboard()
-    .text("Назад", `back:${session.id}:${session.questionIndex}`);
+    .text("Назад", `back:${session.id}:${session.questionIndex}`)
+    .text("Отменить", `cancel:${session.id}`);
 }
 
 async function showCurrentQuestion(ctx: Context, session: SurveySession): Promise<void> {
@@ -173,7 +175,8 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     for (const [optionIndex, option] of question.options.entries()) {
       keyboard.text(option.label, `answer:${session.id}:${session.questionIndex}:${optionIndex}`).row();
     }
-    keyboard.text("Назад", `back:${session.id}:${session.questionIndex}`);
+    keyboard.text("Назад", `back:${session.id}:${session.questionIndex}`)
+      .text("Отменить", `cancel:${session.id}`);
     await ctx.reply(question.prompt, { reply_markup: keyboard });
     return;
   }
@@ -184,6 +187,7 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
       .requestContact("Поделиться телефоном")
       .row()
       .text("Назад")
+      .text("Отменить")
       .resized();
 
     await ctx.reply(`${question.prompt}\nМожно поделиться контактом или ввести номер текстом.`, {
@@ -192,14 +196,18 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     return;
   }
 
-  // Для текстового вопроса показываем ввод с кнопками возврата и отмены.
-  await ctx.reply(question.prompt, { reply_markup: createNavigationKeyboard(session) });
+  // Подсказка поясняет, что ответ нужно написать сообщением, а не ждать кнопки.
+  await ctx.reply(`${question.prompt}\nНапишите ответ сообщением.`, {
+    reply_markup: createNavigationKeyboard(session),
+  });
 }
 
 async function cancelSurvey(ctx: Context, userId: number): Promise<void> {
   // Удаляем прогресс и сразу предлагаем начать заново с выбора направления.
   sessions.delete(userId);
-  await ctx.reply("Заполнение отменено.", { reply_markup: { remove_keyboard: true } });
+  await ctx.reply("Заполнение отменено. Выберите направление, чтобы начать заново.", {
+    reply_markup: { remove_keyboard: true },
+  });
   await showDirectionMenu(ctx, userId);
 }
 
@@ -246,13 +254,13 @@ bot.command("start", async (ctx) => {
   // Новый запуск сбрасывает незавершённую анкету и старое меню.
   sessions.delete(userId);
   await ctx.reply(
-    "Здравствуйте! Ответьте на несколько вопросов — и мы подготовим заявку. Скоро свяжемся с вами.",
+    "Здравствуйте!\nОтветьте на несколько вопросов — и мы подготовим заявку.\nСкоро свяжемся с вами.",
     { reply_markup: { remove_keyboard: true } },
   );
   await showDirectionMenu(ctx, userId);
 });
 
-// /cancel дублирует кнопку отмены, чтобы можно было прервать анкету командой.
+// Команда /cancel отменяет анкету и возвращает к выбору направления.
 bot.command("cancel", async (ctx) => {
   if (ctx.chat.type !== "private") return;
   const userId = ctx.from?.id;
