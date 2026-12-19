@@ -150,7 +150,11 @@ export function registerHandlers({
 
     persistSessions();
     await ctx.answerCallbackQuery({ text: "Ответ сохранён." });
-    await showCurrentQuestion(ctx, session);
+    if (session.status === "ready_to_submit") {
+      await sendCompletedSurvey(ctx, ctx.from.id, session);
+    } else {
+      await showCurrentQuestion(ctx, session);
+    }
   });
 
   // Возвращаем назад только если кнопка относится к текущей анкете и шагу.
@@ -206,7 +210,7 @@ export function registerHandlers({
     await sendCompletedSurvey(ctx, ctx.from.id, session);
   });
 
-  // Текст сохраняем только на шагах свободного ввода.
+  // Текст принимаем и на шагах с вариантами; команды навигации обрабатываем отдельно.
   bot.on("message:text", async (ctx) => {
     if (ctx.chat.type !== "private") return;
 
@@ -237,12 +241,6 @@ export function registerHandlers({
       return;
     }
 
-    if (question.kind !== "text") {
-      await ctx.reply("Выберите один из вариантов кнопкой.");
-      await showCurrentQuestion(ctx, session);
-      return;
-    }
-
     const result = saveAnswer(session, text);
     if (!result.ok) {
       await ctx.reply("Ответ не должен быть пустым.");
@@ -251,7 +249,7 @@ export function registerHandlers({
     }
 
     persistSessions();
-    if (question.allowContact) {
+    if (question.kind === "text" && question.allowContact) {
       await ctx.reply("Ответ сохранён.", { reply_markup: { remove_keyboard: true } });
     }
     if (session.status === "ready_to_submit") {

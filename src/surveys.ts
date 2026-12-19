@@ -178,7 +178,7 @@ export function getSurveyQuestions(direction: Direction): readonly SurveyQuestio
 
 export type SaveAnswerResult =
   | { ok: true }
-  | { ok: false; reason: "question_complete" | "empty" | "invalid_choice" };
+  | { ok: false; reason: "question_complete" | "empty" };
 
 // Сохраняем ответ только если он соответствует типу текущего вопроса.
 export function saveAnswer(session: SurveySession, value: string): SaveAnswerResult {
@@ -187,10 +187,6 @@ export function saveAnswer(session: SurveySession, value: string): SaveAnswerRes
 
   if (!question) return { ok: false, reason: "question_complete" };
   if (!answer) return { ok: false, reason: "empty" };
-
-  if (question.kind === "choice" && !question.options.some((option) => option.value === answer)) {
-    return { ok: false, reason: "invalid_choice" };
-  }
 
   // Продвигаемся дальше только после проверки ответа на текущем шаге.
   session.answers[question.key] = answer;

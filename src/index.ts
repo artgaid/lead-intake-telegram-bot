@@ -183,7 +183,7 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
 
   // Для вопросов с фиксированными вариантами создаём кнопку на каждый ответ.
   if (question.kind === "choice") {
-    await ctx.reply(question.prompt, {
+    await ctx.reply(`${question.prompt}\nВыберите вариант или напишите ответ.`, {
       entities: questionEntities,
       reply_markup: createChoiceKeyboard(session, question.options),
     });
