@@ -29,20 +29,18 @@ export function formatApplication(
   const user = ctx.from;
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(" ");
   const receivedAt = receivedAtFormatter.format(new Date());
-  const phoneLabel = getSurveyQuestions(session.direction)
-    .find((question) => question.kind === "phone")?.answerLabel ?? "Телефон";
 
   const contacts = [
     name ? { label: "Имя", value: name } : undefined,
     user?.username ? { label: "Telegram", value: `@${user.username}` } : undefined,
     user?.id ? { label: "Telegram ID", value: String(user.id) } : undefined,
-    { label: phoneLabel, value: session.answers.phone ?? "не указан" },
+    { label: "Способ связи", value: session.answers.contactMethod ?? "не указан" },
   ].filter((contact) => contact !== undefined);
 
   // Подпись и вид ответа берём из определения вопроса, чтобы не поддерживать отдельные списки.
-  // Телефон уже показан в контактах, поэтому в блоке ответов оставляем только вопросы анкеты.
+  // Способ связи уже показан в контактах, поэтому не дублируем его в ответах.
   const answers = getSurveyQuestions(session.direction)
-    .filter((question) => question.kind !== "phone")
+    .filter((question) => question.key !== "contactMethod")
     .flatMap((question) => {
       const value = session.answers[question.key];
       if (value === undefined) return [];

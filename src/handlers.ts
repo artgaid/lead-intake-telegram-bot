@@ -206,7 +206,7 @@ export function registerHandlers({
     await sendCompletedSurvey(ctx, ctx.from.id, session);
   });
 
-  // Текст сохраняем только на шагах свободного ввода или телефона.
+  // Текст сохраняем только на шагах свободного ввода.
   bot.on("message:text", async (ctx) => {
     if (ctx.chat.type !== "private") return;
 
@@ -237,7 +237,7 @@ export function registerHandlers({
       return;
     }
 
-    if (question?.kind !== "text" && question?.kind !== "phone") {
+    if (question.kind !== "text") {
       await ctx.reply("Выберите один из вариантов кнопкой.");
       await showCurrentQuestion(ctx, session);
       return;
@@ -245,17 +245,14 @@ export function registerHandlers({
 
     const result = saveAnswer(session, text);
     if (!result.ok) {
-      const hint = result.reason === "invalid_phone"
-        ? "Введите номер в международном формате, например +7 900 000-00-00."
-        : "Ответ не должен быть пустым.";
-      await ctx.reply(hint);
+      await ctx.reply("Ответ не должен быть пустым.");
       await showCurrentQuestion(ctx, session);
       return;
     }
 
     persistSessions();
-    if (question.kind === "phone") {
-      await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
+    if (question.allowContact) {
+      await ctx.reply("Ответ сохранён.", { reply_markup: { remove_keyboard: true } });
     }
     if (session.status === "ready_to_submit") {
       await sendCompletedSurvey(ctx, userId, session);
@@ -264,47 +261,38 @@ export function registerHandlers({
     }
   });
 
-  // Контакт Telegram принимаем только на телефонном шаге текущей анкеты.
+  // Telegram передаёт контакт отдельным сообщением; принимаем его на шаге выбора связи.
   bot.on("message:contact", async (ctx) => {
     if (ctx.chat.type !== "private") return;
-
     const userId = ctx.from?.id;
     if (!userId) return;
 
     const session = sessions.get(userId);
-    const question = session && getCurrentQuestion(session);
-
     if (!session) return;
+    const question = getCurrentQuestion(session);
 
-    if (!question) {
+    if (question?.kind !== "text" || !question.allowContact) {
+      await ctx.reply("Сейчас нужно ответить текстом или выбрать вариант.");
       await showCurrentQuestion(ctx, session);
       return;
     }
 
-    if (question.kind !== "phone") {
-      await ctx.reply("Сейчас нужно ответить на вопрос текстом или выбрать вариант.");
-      await showCurrentQuestion(ctx, session);
-      return;
-    }
-
-    // Принимаем contact только если Telegram подтвердил, что он принадлежит отправителю.
+    // Проверяем владельца контакта по данным Telegram; формат номера не проверяем.
     if (ctx.message.contact.user_id !== userId) {
-      await ctx.reply("Поделитесь своим контактом или введите номер телефона вручную.");
+      await ctx.reply("Поделитесь своим контактом или напишите способ связи текстом.");
       await showCurrentQuestion(ctx, session);
       return;
     }
 
     const result = saveAnswer(session, ctx.message.contact.phone_number);
     if (!result.ok) {
-      await ctx.reply(result.reason === "invalid_phone"
-        ? "Не удалось принять номер. Введите его текстом."
-        : "Не удалось сохранить ответ. Попробуйте ещё раз.");
+      await ctx.reply("Не удалось сохранить ответ. Напишите способ связи текстом.");
       await showCurrentQuestion(ctx, session);
       return;
     }
 
     persistSessions();
-    await ctx.reply("Номер сохранён.", { reply_markup: { remove_keyboard: true } });
+    await ctx.reply("Контакт сохранён.", { reply_markup: { remove_keyboard: true } });
     if (session.status === "ready_to_submit") {
       await sendCompletedSurvey(ctx, userId, session);
     } else {

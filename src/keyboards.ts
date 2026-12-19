@@ -31,9 +31,9 @@ export function createNavigationKeyboard(session: SurveySession): InlineKeyboard
     .text("Отменить", `cancel:${session.id}`);
 }
 
-export function createPhoneKeyboard(): Keyboard {
+export function createContactKeyboard(): Keyboard {
   return new Keyboard()
-    .requestContact("Поделиться телефоном")
+    .requestContact("Поделиться контактом")
     .row()
     .text("Назад")
     .text("Отменить")

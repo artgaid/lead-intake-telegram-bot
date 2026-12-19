@@ -13,10 +13,10 @@ import { formatApplication } from "./applicationFormatter.js";
 import { registerHandlers } from "./handlers.js";
 import {
   createChoiceKeyboard,
+  createContactKeyboard,
   createDirectionKeyboard,
   createNavigationKeyboard,
   createNewApplicationKeyboard,
-  createPhoneKeyboard,
   createRetryKeyboard,
 } from "./keyboards.js";
 import { loadSurveySessions, removeExpiredSurveySessions, saveSurveySessions } from "./sessionStore.js";
@@ -184,10 +184,9 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     return;
   }
 
-  if (question.kind === "phone") {
-    // Telegram может сразу подставить номер пользователя; текстовый ввод остаётся запасным способом.
-    await ctx.reply(`${question.prompt}\nМожно поделиться контактом или ввести номер текстом.`, {
-      reply_markup: createPhoneKeyboard(),
+  if (question.allowContact) {
+    await ctx.reply(`${question.prompt}\nНапишите ответ или поделитесь контактом.`, {
+      reply_markup: createContactKeyboard(),
     });
     return;
   }
@@ -246,7 +245,7 @@ async function rejectStaleCallback(ctx: Context, userId: number): Promise<void> 
 }
 
 async function rejectNonPrivateCallback(ctx: Context): Promise<boolean> {
-  // Анкеты содержат телефон и описание проекта, поэтому обрабатываем их только в личке.
+  // Анкеты содержат контактные данные и описание проекта, поэтому обрабатываем их только в личке.
   if (ctx.chat?.type === "private") return false;
   await ctx.answerCallbackQuery({ text: "Откройте бота в личных сообщениях." });
   return true;

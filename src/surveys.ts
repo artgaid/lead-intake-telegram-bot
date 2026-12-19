@@ -17,14 +17,10 @@ export type ChoiceQuestion = QuestionBase & {
 
 type TextQuestion = QuestionBase & {
   kind: "text";
+  allowContact?: boolean;
 };
 
-type PhoneQuestion = QuestionBase & {
-  kind: "phone";
-  key: "phone";
-};
-
-export type SurveyQuestion = ChoiceQuestion | TextQuestion | PhoneQuestion;
+export type SurveyQuestion = ChoiceQuestion | TextQuestion;
 export type SurveyStatus = "filling" | "ready_to_submit";
 
 // Сессия хранит прогресс одного пользователя, пока он заполняет анкету.
@@ -37,9 +33,18 @@ export type SurveySession = {
   lastActivityAt: number; // для автоматического удаления после периода без активности
 };
 
+// На этом шаге можно написать способ связи или отправить свой контакт через Telegram.
+const contactMethodQuestion: TextQuestion = {
+  kind: "text",
+  key: "contactMethod",
+  answerLabel: "Способ связи",
+  prompt: "Укажите удобный способ для связи.",
+  allowContact: true,
+};
+
 // Анкеты описаны данными: общий обработчик показывает нужный вопрос и сохраняет ответ.
 const surveys: Record<Direction, SurveyQuestion[]> = {
-  // SEO: выбор услуги, сфера деятельности, сайт, бюджет и телефон.
+  // SEO: выбор услуги, сфера деятельности, сайт, бюджет и способ связи.
   seo: [
     {
       kind: "choice",
@@ -59,9 +64,9 @@ const surveys: Record<Direction, SurveyQuestion[]> = {
     },
     { kind: "text", key: "website", answerLabel: "Сайт", prompt: "Пришлите ссылку на сайт." },
     { kind: "text", key: "budget", answerLabel: "Бюджет", prompt: "На какой бюджет рассчитываете?" },
-    { kind: "phone", key: "phone", answerLabel: "Телефон", prompt: "Оставьте номер телефона для связи." },
+    contactMethodQuestion,
   ],
-  // Колл-центр: тип бизнеса, наличие базы, задача, бюджет, описание и телефон.
+  // Колл-центр: тип бизнеса, наличие базы, задача, бюджет, описание и способ связи.
   "call-center": [
     {
       kind: "choice",
@@ -105,9 +110,9 @@ const surveys: Record<Direction, SurveyQuestion[]> = {
       answerLabel: "Описание задачи",
       prompt: "Кратко опишите задачу.",
     },
-    { kind: "phone", key: "phone", answerLabel: "Телефон", prompt: "Оставьте номер телефона для связи." },
+    contactMethodQuestion,
   ],
-  // Лиды: тип клиента, температура лида, бюджет, описание и телефон.
+  // Лиды: тип клиента, температура лида, бюджет, описание и способ связи.
   leads: [
     {
       kind: "choice",
@@ -141,7 +146,7 @@ const surveys: Record<Direction, SurveyQuestion[]> = {
       answerLabel: "Описание задачи",
       prompt: "Кратко опишите задачу.",
     },
-    { kind: "phone", key: "phone", answerLabel: "Телефон", prompt: "Оставьте номер телефона для связи." },
+    contactMethodQuestion,
   ],
 };
 
@@ -173,7 +178,7 @@ export function getSurveyQuestions(direction: Direction): readonly SurveyQuestio
 
 export type SaveAnswerResult =
   | { ok: true }
-  | { ok: false; reason: "question_complete" | "empty" | "invalid_choice" | "invalid_phone" };
+  | { ok: false; reason: "question_complete" | "empty" | "invalid_choice" };
 
 // Сохраняем ответ только если он соответствует типу текущего вопроса.
 export function saveAnswer(session: SurveySession, value: string): SaveAnswerResult {
@@ -185,10 +190,6 @@ export function saveAnswer(session: SurveySession, value: string): SaveAnswerRes
 
   if (question.kind === "choice" && !question.options.some((option) => option.value === answer)) {
     return { ok: false, reason: "invalid_choice" };
-  }
-
-  if (question.kind === "phone" && !isValidPhone(answer)) {
-    return { ok: false, reason: "invalid_phone" };
   }
 
   // Продвигаемся дальше только после проверки ответа на текущем шаге.
@@ -220,10 +221,4 @@ export function moveSurveyBack(session: SurveySession): boolean {
   session.status = "filling";
   session.lastActivityAt = Date.now();
   return true;
-}
-
-function isValidPhone(value: string): boolean {
-  const digits = value.replace(/\D/g, "");
-  // Разрешаем привычные разделители, но проверяем число цифр в номере.
-  return /^[+\d\s().-]+$/.test(value) && digits.length >= 7 && digits.length <= 15;
 }
