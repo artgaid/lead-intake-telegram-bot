@@ -178,14 +178,21 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
     return;
   }
 
+  // Telegram выделяет только текст вопроса; подсказка остаётся обычным текстом.
+  const questionEntities = [{ type: "bold" as const, offset: 0, length: question.prompt.length }];
+
   // Для вопросов с фиксированными вариантами создаём кнопку на каждый ответ.
   if (question.kind === "choice") {
-    await ctx.reply(question.prompt, { reply_markup: createChoiceKeyboard(session, question.options) });
+    await ctx.reply(question.prompt, {
+      entities: questionEntities,
+      reply_markup: createChoiceKeyboard(session, question.options),
+    });
     return;
   }
 
   if (question.allowContact) {
     await ctx.reply(`${question.prompt}\nНапишите ответ или поделитесь контактом.`, {
+      entities: questionEntities,
       reply_markup: createContactKeyboard(),
     });
     return;
@@ -193,6 +200,7 @@ async function showCurrentQuestion(ctx: Context, session: SurveySession): Promis
 
   // Подсказка поясняет, что ответ нужно написать сообщением, а не ждать кнопки.
   await ctx.reply(`${question.prompt}\nНапишите ответ сообщением.`, {
+    entities: questionEntities,
     reply_markup: createNavigationKeyboard(session),
   });
 }
